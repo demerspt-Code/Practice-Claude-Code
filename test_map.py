@@ -1,12 +1,9 @@
-"""Tests: (1) the data file is sane, (2) the map actually renders pins in a real browser.
+"""Data tests. The in-browser render test is test_render.js (run: node test_render.js).
 
 Run: python3 test_map.py
 """
-import functools
-import http.server
 import json
 import math
-import threading
 import unittest
 
 from fetch_data import simplify
@@ -56,41 +53,24 @@ class TestDataFile(unittest.TestCase):
             self.assertLessEqual(d, self.data["radius_m"] + 50, p["name"])
 
     def test_valid_levels_and_no_duplicates(self):
-        urls = [p["osm_url"] for p in self.data["places"]]
-        self.assertEqual(len(urls), len(set(urls)))
+        names = [p["name"] for p in self.data["places"]]
+        self.assertEqual(len(names), len(set(names)))
         for p in self.data["places"]:
             self.assertIn(p["gluten_free"], {"only", "yes", "limited"})
 
+    def test_every_place_is_sourced(self):
+        """Hand-researched entries must cite where the claim came from."""
+        for p in self.data["places"]:
+            if "osm_url" not in p:
+                self.assertTrue(p.get("sources"), f"{p['name']} has no source")
 
-class TestMapRenders(unittest.TestCase):
-    """Open index.html in headless Chromium and count the pins Leaflet drew."""
-
-    def test_pins_render(self):
-        from playwright.sync_api import sync_playwright
-        handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=".")
-        handler.log_message = lambda *a: None
-        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        try:
-            with sync_playwright() as pw:
-                browser = pw.chromium.launch()
-                page = browser.new_page(viewport={"width": 1000, "height": 750})
-                errors = []
-                page.on("pageerror", lambda e: errors.append(str(e)))
-                page.goto(f"http://127.0.0.1:{server.server_port}/index.html")
-                page.wait_for_selector("#count:has-text('places')", timeout=15000)
-                page.wait_for_timeout(2500)  # let map tiles finish loading
-                # Each circleMarker is one SVG <path>; +2 for the station dot and radius ring.
-                paths = page.locator(".leaflet-overlay-pane path").count()
-                self.assertEqual(paths, len(json.load(open("restaurants.json"))["places"]) + 2)
-                self.assertEqual(errors, [])
-                page.screenshot(path="screenshot.png")
-                # Click the first restaurant pin and check its popup opens.
-                page.locator(".leaflet-overlay-pane path").nth(2).click(force=True)
-                page.wait_for_selector(".leaflet-popup-content", timeout=5000)
-                browser.close()
-        finally:
-            server.shutdown()
+    def test_pins_do_not_overlap(self):
+        """Two pins within 15 m would hide each other; likely a copy-paste error."""
+        ps = self.data["places"]
+        for i, a in enumerate(ps):
+            for b in ps[i + 1:]:
+                self.assertGreater(distance_m((a["lat"], a["lon"]), (b["lat"], b["lon"])), 15,
+                                   f"{a['name']} / {b['name']}")
 
 
 if __name__ == "__main__":

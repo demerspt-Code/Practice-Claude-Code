@@ -1,0 +1,127 @@
+{
+ "center": [35.6812, 139.7671],
+ "radius_m": 2000,
+ "data_source": "Hand-researched via web search on 2026-11-25 (OpenStreetMap download was blocked). Pin positions are estimated from published addresses, accurate to roughly 100 m.",
+ "places": [
+  {
+   "name": "Gluten Free Kushiage Su",
+   "name_local": "グルテンフリー串揚げ 栖",
+   "lat": 35.6653, "lon": 139.7598,
+   "gluten_free": "only",
+   "cuisine": "kushiage (fried skewers), omakase",
+   "address": "Ginza Park Bldg 2F, 8-15-2 Ginza, Chuo-ku",
+   "hours": "19:00-23:00; Sat/Sun/holiday lunch 12:00-14:00; closed Mon",
+   "notes": "Dedicated gluten-free: rice-flour coating, rice oil. 6 counter seats, reservation only. Enter via side entrance intercom, call 201.",
+   "website": "https://www.tablecheck.com/en/shops/glutenfree-kushiage-su/reserve",
+   "sources": ["https://www.tablecheck.com/en/shops/glutenfree-kushiage-su/reserve", "https://www.endlessdistances.com/gluten-free-tokyo/"]
+  },
+  {
+   "name": "Soranoiro NIPPON",
+   "name_local": "ソラノイロ NIPPON",
+   "lat": 35.6801, "lon": 139.7689,
+   "gluten_free": "yes",
+   "cuisine": "ramen",
+   "address": "Tokyo Ramen Street, Tokyo Station B1 (Yaesu side), 1-9-1 Marunouchi",
+   "hours": "About 9:00-23:00 (last order 22:30)",
+   "notes": "Gluten-free shio ramen with brown rice noodles. Shared kitchen with wheat noodles; guides disagree on celiac safety. Ask for the separate pot when you hand over your ticket.",
+   "website": "",
+   "sources": ["https://foodcompassjapan.com/soranoiro-tokyo-ramen-gluten-free/", "https://timeout.com/tokyo/restaurants/soranoiro-nippon-tokyo-station"]
+  },
+  {
+   "name": "Kitade Tacos (Gransta Tokyo)",
+   "name_local": "キタデタコス グランスタ東京店",
+   "lat": 35.6810, "lon": 139.7662,
+   "gluten_free": "yes",
+   "cuisine": "tacos",
+   "address": "Gransta Tokyo B1, inside the ticket gates, Tokyo Station",
+   "hours": "Mon-Sat 10:00-22:30; Sun/holidays 10:00-21:30",
+   "notes": "Not dedicated GF, but staff know the GF options well. Reviewers advise avoiding fried items (shared fryer). Inside the gates: you need a ticket or platform ticket. Cashless only.",
+   "website": "",
+   "sources": ["https://visit-chiyoda.tokyo/app/en/spot/detail/931", "https://www.findmeglutenfree.com/biz/kitade-tacos/6602905905397760"]
+  },
+  {
+   "name": "Bardon Organic Cafe",
+   "name_local": "バードンオーガニックカフェ",
+   "lat": 35.6741, "lon": 139.7713,
+   "gluten_free": "yes",
+   "cuisine": "organic cafe, vegan cakes",
+   "address": "Blue Box Bldg 1F, 1-21-12 Ginza, Chuo-ku",
+   "hours": "Sources conflict (10:00-19:00 or 11:00-18:00); closed Thu or Wed",
+   "notes": "Gluten-free bread and vegan cakes. One guide says nothing contains wheat; not confirmed as a dedicated GF kitchen.",
+   "website": "",
+   "sources": ["https://vegewel.com/en/restaurant/2270", "https://ssl.tabelog.com/en/tokyo/A1313/A131301/13290237/"]
+  },
+  {
+   "name": "AIN SOPH. Ginza",
+   "name_local": "アインソフ 銀座",
+   "lat": 35.6703, "lon": 139.7681,
+   "gluten_free": "yes",
+   "cuisine": "vegan",
+   "address": "4-12-1 Ginza, Chuo-ku (near Higashi-Ginza Station)",
+   "hours": "Sources conflict; roughly 11:30-21:00",
+   "notes": "Fully vegan; gluten-free pancakes and desserts. Some cross-contamination risk; ask staff. Reservations recommended.",
+   "website": "https://www.tablecheck.com/he/shops/ain-soph-ginza/reserve",
+   "sources": ["https://vegewel.com/en/restaurant/887", "https://happycow.net/reviews/ain-soph-ginza-tokyo-23681"]
+  },
+  {
+   "name": "cafe VAVA (Nihonbashi Takashimaya)",
+   "name_local": "カフェ ヴァヴァ 日本橋",
+   "lat": 35.6823, "lon": 139.7738,
+   "gluten_free": "yes",
+   "cuisine": "cafe, rice-flour pancakes",
+   "address": "Nihonbashi Takashimaya S.C. Annex 3F, 2-5-1 Nihonbashi, Chuo-ku",
+   "hours": "Follows the department store; check before visiting",
+   "notes": "100% domestic rice-flour gluten-free pancakes, plus rice-flour sweets and dishes. Listed as GF-accommodating, not a dedicated GF kitchen.",
+   "website": "http://www.vava-cafe.jp",
+   "sources": ["https://www.ozmall.co.jp/restaurant/6231/", "https://www.takashimaya.co.jp/nihombashi/specialtystores/shop/240101/"]
+  },
+  {
+   "name": "GOOD COFFEE FARMS Cafe & Bar",
+   "name_local": "",
+   "lat": 35.6808, "lon": 139.7735,
+   "gluten_free": "yes",
+   "cuisine": "cafe",
+   "address": "Nihonbashi 3-chome, Chuo-ku (exact address not confirmed)",
+   "hours": "",
+   "notes": "Listed with a gluten-free menu; not confirmed as 100% dedicated. Pin position is the least certain on this map.",
+   "website": "",
+   "sources": ["https://www.findmeglutenfree.com/jp/chuo-city"]
+  },
+  {
+   "name": "T's Tantan",
+   "name_local": "T's たんたん",
+   "lat": 35.6789, "lon": 139.7653,
+   "gluten_free": "limited",
+   "cuisine": "vegan ramen",
+   "address": "Keiyo Street, inside the ticket gates, Tokyo Station",
+   "hours": "",
+   "notes": "Fully vegan. GF status has changed over time: some reviewers found none, later ones mention a yuzu-noodle GF option. Shares kitchen with wheat. Inside the gates.",
+   "website": "",
+   "sources": ["https://www.timeout.com/tokyo/restaurants/ts-tantan", "https://happycow.net/reviews/ts-tantan-tokyo-29533"]
+  },
+  {
+   "name": "Sizzler (Tokyo International Forum)",
+   "name_local": "シズラー 東京国際フォーラム店",
+   "lat": 35.6768, "lon": 139.7636,
+   "gluten_free": "limited",
+   "cuisine": "steak, salad bar",
+   "address": "Tokyo International Forum B1, Marunouchi",
+   "hours": "",
+   "notes": "Detailed allergen menu for sauces and salad bar. Salad bars carry high cross-contamination risk.",
+   "website": "",
+   "sources": ["https://www.thetokyochapter.com/kid-friendly-restaurants-near-tokyo-station/"]
+  },
+  {
+   "name": "Il Ristorante - Niko Romito (Bvlgari Hotel)",
+   "name_local": "イル・リストランテ ニコ・ロミート",
+   "lat": 35.6796, "lon": 139.7697,
+   "gluten_free": "limited",
+   "cuisine": "Italian fine dining (Michelin 1 star)",
+   "address": "Bvlgari Hotel Tokyo 40F, Tokyo Midtown Yaesu, Chuo-ku",
+   "hours": "",
+   "notes": "A Japanese booking site says many dishes are labelled gluten-free, but I could not confirm this on the restaurant's own menu. Hotel lounge/bar menus do label GF items. Ask when booking: +81 3 6262 6624.",
+   "website": "https://www.bulgarihotels.com/tokyo/dining/il-ristorante-niko-romito",
+   "sources": ["https://restaurant.ikyu.com/area/tokyo/011/0027/spot2765/t-genre3059/", "https://www.bulgarihotels.com/tokyo/dining/il-ristorante-niko-romito"]
+  }
+ ]
+}

@@ -17,6 +17,7 @@
   .panel label { display: block; cursor: pointer; }
   .note { color: #555; font-size: 11px; margin-top: 6px; }
   .popup b { font-size: 14px; }
+  .leaflet-popup-content { max-width: 260px; }
 </style>
 </head>
 <body>
@@ -25,9 +26,9 @@
   <h1>Gluten-free near Tokyo Station</h1>
   <div id="legend"></div>
   <div class="note" id="count"></div>
-  <div class="note">Data: OpenStreetMap contributors. Tags are volunteer-entered and may be
-    out of date. If you have coeliac disease, confirm cross-contamination practices with the
-    restaurant directly.</div>
+  <div class="note" id="source"></div>
+  <div class="note"><b>Not a safety guarantee.</b> Listings change and most kitchens are shared.
+    If you have coeliac disease, confirm cross-contamination practices with the restaurant directly.</div>
 </div>
 <script src="vendor/leaflet/leaflet.js"></script>
 <script>
@@ -46,10 +47,14 @@ function popupHtml(p) {
   if (p.name_local && p.name_local !== p.name) lines.push(esc(p.name_local));
   lines.push(LEVELS[p.gluten_free].label);
   if (p.cuisine) lines.push("Cuisine: " + esc(p.cuisine));
+  if (p.address) lines.push("Address: " + esc(p.address));
   if (p.hours) lines.push("Hours: " + esc(p.hours));
+  if (p.notes) lines.push(`<i>${esc(p.notes)}</i>`);
   if (/^https?:\/\//.test(p.website))
     lines.push(`<a href="${esc(p.website)}" target="_blank" rel="noopener">Website</a>`);
-  lines.push(`<a href="${esc(p.osm_url)}" target="_blank" rel="noopener">View on OpenStreetMap</a>`);
+  if (p.osm_url) lines.push(`<a href="${esc(p.osm_url)}" target="_blank" rel="noopener">View on OpenStreetMap</a>`);
+  (p.sources || []).filter(u => /^https?:\/\//.test(u)).forEach((u, i) =>
+    lines.push(`<a href="${esc(u)}" target="_blank" rel="noopener">Source ${i + 1}</a>`));
   return `<div class="popup">${lines.join("<br>")}</div>`;
 }
 
@@ -87,8 +92,15 @@ fetch("restaurants.json")
         e.target.checked ? groups[key].addTo(map) : groups[key].remove();
       legend.appendChild(row);
     }
+    // Zoom so every pin (and the station) is on screen. Without this, pins far from the
+    // station, like the only 100% GF place in Ginza 8-chome, started off-screen.
+    const pts = data.places.map(p => [p.lat, p.lon]).concat([[lat, lon]]);
+    map.fitBounds(pts, { padding: [30, 30] });
+
     document.getElementById("count").textContent =
       `${data.places.length} places within ${data.radius_m / 1000} km.`;
+    document.getElementById("source").textContent =
+      data.data_source || "Data: OpenStreetMap contributors (volunteer-entered tags).";
   })
   .catch(err => {
     document.getElementById("count").textContent = "Could not load restaurants.json: " + err;
