@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gluten-Free Tokyo Station</title>
+<link rel="stylesheet" href="vendor/leaflet/leaflet.css">
+<style>
+  html, body { margin: 0; height: 100%; font-family: system-ui, sans-serif; }
+  #map { position: absolute; inset: 0; }
+  .panel { position: absolute; z-index: 1000; top: 10px; right: 10px; max-width: 260px;
+           background: #fff; padding: 10px 12px; border-radius: 8px;
+           box-shadow: 0 1px 6px rgba(0,0,0,.3); font-size: 13px; line-height: 1.4; }
+  .panel h1 { font-size: 15px; margin: 0 0 6px; }
+  .dot { display: inline-block; width: 11px; height: 11px; border-radius: 50%;
+         margin-right: 6px; vertical-align: -1px; border: 1px solid #333; }
+  .panel label { display: block; cursor: pointer; }
+  .note { color: #555; font-size: 11px; margin-top: 6px; }
+  .popup b { font-size: 14px; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+<div class="panel">
+  <h1>Gluten-free near Tokyo Station</h1>
+  <div id="legend"></div>
+  <div class="note" id="count"></div>
+  <div class="note">Data: OpenStreetMap contributors. Tags are volunteer-entered and may be
+    out of date. If you have coeliac disease, confirm cross-contamination practices with the
+    restaurant directly.</div>
+</div>
+<script src="vendor/leaflet/leaflet.js"></script>
+<script>
+// Pin colour for each OSM gluten-free level.
+const LEVELS = {
+  only:    { color: "#1a9850", label: "100% gluten-free" },
+  yes:     { color: "#2b7bba", label: "Has gluten-free options" },
+  limited: { color: "#f39c12", label: "Limited gluten-free options" },
+};
+
+const esc = s => String(s).replace(/[&<>"']/g, c =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+function popupHtml(p) {
+  const lines = [`<b>${esc(p.name)}</b>`];
+  if (p.name_local && p.name_local !== p.name) lines.push(esc(p.name_local));
+  lines.push(LEVELS[p.gluten_free].label);
+  if (p.cuisine) lines.push("Cuisine: " + esc(p.cuisine));
+  if (p.hours) lines.push("Hours: " + esc(p.hours));
+  if (/^https?:\/\//.test(p.website))
+    lines.push(`<a href="${esc(p.website)}" target="_blank" rel="noopener">Website</a>`);
+  lines.push(`<a href="${esc(p.osm_url)}" target="_blank" rel="noopener">View on OpenStreetMap</a>`);
+  return `<div class="popup">${lines.join("<br>")}</div>`;
+}
+
+fetch("restaurants.json")
+  .then(r => r.json())
+  .then(data => {
+    const [lat, lon] = data.center;
+    const map = L.map("map").setView([lat, lon], 15);
+    L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 19,
+      attribution: "&copy; OpenStreetMap contributors",
+    }).addTo(map);
+
+    // Tokyo Station marker and the search radius.
+    L.circle([lat, lon], { radius: data.radius_m, color: "#888", weight: 1, fill: false }).addTo(map);
+    L.circleMarker([lat, lon], { radius: 6, color: "#c0392b", fillOpacity: 1 })
+      .bindPopup("<b>Tokyo Station</b>").addTo(map);
+
+    // One layer group per level, so the legend checkboxes can show/hide them.
+    const groups = {};
+    for (const key in LEVELS) groups[key] = L.layerGroup().addTo(map);
+    for (const p of data.places) {
+      L.circleMarker([p.lat, p.lon], {
+        radius: 8, color: "#333", weight: 1,
+        fillColor: LEVELS[p.gluten_free].color, fillOpacity: 0.9,
+      }).bindPopup(popupHtml(p)).addTo(groups[p.gluten_free]);
+    }
+
+    const legend = document.getElementById("legend");
+    for (const key in LEVELS) {
+      const n = data.places.filter(p => p.gluten_free === key).length;
+      const row = document.createElement("label");
+      row.innerHTML = `<input type="checkbox" checked> <span class="dot" style="background:${LEVELS[key].color}"></span>${LEVELS[key].label} (${n})`;
+      row.querySelector("input").onchange = e =>
+        e.target.checked ? groups[key].addTo(map) : groups[key].remove();
+      legend.appendChild(row);
+    }
+    document.getElementById("count").textContent =
+      `${data.places.length} places within ${data.radius_m / 1000} km.`;
+  })
+  .catch(err => {
+    document.getElementById("count").textContent = "Could not load restaurants.json: " + err;
+  });
+</script>
+</body>
+</html>
