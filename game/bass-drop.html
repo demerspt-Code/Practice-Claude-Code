@@ -1,0 +1,576 @@
+<title>Bass Drop</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Unbounded:wght@600;800&display=swap">
+<style>
+/* One visual world: a dark club with neon light. The game is drawn on a full-screen canvas. */
+:root { --bg: #07040d; --fg: #f4f0ff; color-scheme: dark; }
+html, body { height: 100%; margin: 0; background: var(--bg); color: var(--fg); overflow: hidden; }
+canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none;
+  user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+#safe { position: fixed; inset: 0; visibility: hidden; pointer-events: none;
+  padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px); }
+</style>
+<canvas id="c" aria-label="Bass Drop. Tap anywhere when a ring reaches the circle."></canvas>
+<div id="safe"></div>
+<script>
+"use strict";
+/* =====================================================================
+   BASS DROP: a 20-minute rhythm game with a generated EDM soundtrack.
+   Everything runs on the Web Audio clock (ctx.currentTime), which is
+   sample-accurate. Notes, music and judging all use that one clock.
+   ===================================================================== */
+
+// ---------- Song plan: 16 phases in 4 acts. Each phase: valley -> groove -> build -> drop ----------
+const PHASES = 16, PER_ACT = 4;
+const PERFECT = 0.05, GOOD = 0.10, CATCH = 0.15;           // timing windows, seconds
+const ACTS = [
+  { name: "ACT I",   key: 0, lead: "square",   stabs: false, hue: 268 },
+  { name: "ACT II",  key: 2, lead: "sawtooth", stabs: true,  hue: 192 },
+  { name: "ACT III", key: 3, lead: "triangle", stabs: false, hue: 322 },
+  { name: "ACT IV",  key: 5, lead: "sawtooth", stabs: true,  hue: 36  },
+];
+// Chord progressions in a minor key: [semitones from the tonic, minor/major]
+const PROGS = [
+  [[0, "m"], [-4, "M"], [3, "M"], [-2, "M"]],   // i  VI  III VII
+  [[0, "m"], [-2, "M"], [-4, "M"], [-2, "M"]],  // i  VII VI  VII
+  [[-4, "M"], [-2, "M"], [0, "m"], [0, "m"]],   // VI VII i   i
+  [[0, "m"], [5, "m"], [-4, "M"], [-5, "M"]],   // i  iv  VI  V
+];
+// Note patterns, as 16th-note steps in a bar. Notes are never closer than 2 steps (an 8th note).
+const GROOVE_POOL = [[0, 4, 8, 10, 12], [0, 4, 6, 8, 12], [0, 2, 4, 8, 12], [0, 4, 8, 12, 14]];
+const DROP_TIERS = [
+  [[0, 4, 8, 12], [0, 4, 8, 10, 12], [0, 4, 6, 8, 12]],
+  [[0, 4, 6, 8, 12], [0, 2, 4, 8, 12, 14], [0, 4, 8, 10, 12, 14], [0, 3, 6, 8, 12]],
+  [[0, 2, 4, 6, 8, 12, 14], [0, 3, 6, 8, 10, 12, 14], [0, 4, 6, 10, 12, 14], [0, 2, 6, 8, 10, 14]],
+  [[0, 2, 4, 6, 8, 10, 12, 14], [0, 3, 6, 8, 10, 12, 14], [0, 2, 4, 6, 8, 10, 12], [0, 2, 6, 8, 10, 12, 14]],
+];
+
+// Small seeded random generator, so the song is the same every time you play (learnable, testable).
+function rng(seed) {
+  return () => { seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+
+function buildTimeline() {
+  const bars = [], sections = [], notes = [];
+  let time = 0;
+  function addSection(phase, type, len, label) {
+    const bpm = 120 + phase * 2;
+    const sec = { phase, act: Math.floor(phase / PER_ACT), type, len, label, bpm, d: phase / (PHASES - 1),
+      bigPeak: phase % PER_ACT === PER_ACT - 1, final: phase === PHASES - 1, startBar: bars.length, start: time };
+    const stepDur = 60 / bpm / 4;
+    for (let i = 0; i < len; i++) { bars.push({ sec, i, start: time, stepDur }); time += stepDur * 16; }
+    sec.end = time;
+    sections.push(sec);
+  }
+  for (let p = 0; p < PHASES; p++) {
+    const act = Math.floor(p / PER_ACT), opener = p % PER_ACT === 0, big = p % PER_ACT === PER_ACT - 1;
+    addSection(p, "valley", opener ? 10 : 8, `${opener ? ACTS[act].name + " · " : ""}PHASE ${p + 1} · ${120 + p * 2} BPM`);
+    addSection(p, "groove", 8, "");
+    addSection(p, "build", 8, "BUILD UP");
+    addSection(p, "drop", big ? 24 : 16, p === PHASES - 1 ? "FINAL DROP" : big ? "MEGA DROP" : "DROP!");
+  }
+  addSection(PHASES - 1, "outro", 5, "");
+
+  bars.forEach((b, gi) => {
+    const { sec, i } = b, r = rng(gi * 7919 + 17), last = i === sec.len - 1;
+    let steps;
+    if (sec.type === "valley") steps = gi === 0 || i === 0 ? [] : i >= sec.len - 2 ? [0, 4, 8, 12] : [0, 8];
+    else if (sec.type === "groove") steps = r() < sec.d ? GROOVE_POOL[Math.floor(r() * GROOVE_POOL.length)] : [0, 4, 8, 12];
+    else if (sec.type === "build") steps = last ? [0, 2, 4, 6, 8, 10] : i >= sec.len - 3 ? [0, 2, 4, 6, 8, 10, 12, 14] : [0, 4, 8, 12];
+    else if (sec.type === "drop") {
+      // Learnable 4-bar phrases: A B A C. C comes from the next tier up, as a fill.
+      const tier = Math.min(3, Math.floor(sec.d * 4)), pool = DROP_TIERS[tier], up = DROP_TIERS[Math.min(3, tier + 1)];
+      const pr = rng(sec.startBar * 104729 + Math.floor(i / 4) * 13);
+      const A = pool[Math.floor(pr() * pool.length)], B = pool[Math.floor(pr() * pool.length)], C = up[Math.floor(pr() * up.length)];
+      steps = [A, B, A, C][i % 4];
+    } else steps = i === 0 ? [0] : [];                                  // outro: the final hit
+    const approach = (2.2 - 0.7 * sec.d) * 60 / sec.bpm;                // rings arrive faster later on
+    for (const s of steps) notes.push({ t: b.start + s * b.stepDur, approach, sec, judged: false });
+  });
+  return { bars, sections, notes, total: time };
+}
+const TL = buildTimeline();
+
+// ---------- Audio engine ----------
+let ctx = null, NOISE = null, run = null;
+const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+
+function makeNoise() {
+  const b = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate), d = b.getChannelData(0);
+  for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+  return b;
+}
+function makeGraph() {
+  const g = {};
+  g.out = ctx.createGain(); g.out.gain.value = 0.9;
+  g.comp = ctx.createDynamicsCompressor();
+  g.comp.threshold.value = -16; g.comp.ratio.value = 4; g.comp.attack.value = 0.003; g.comp.release.value = 0.15;
+  g.lp = ctx.createBiquadFilter(); g.lp.type = "lowpass"; g.lp.frequency.value = 20000;   // dips on a miss
+  g.hp = ctx.createBiquadFilter(); g.hp.type = "highpass"; g.hp.frequency.value = 20;     // sweeps up in builds
+  g.mix = ctx.createGain();
+  g.pump = ctx.createGain();                       // "sidechain pump": ducks bass + chords on each kick
+  g.leadGate = ctx.createGain(); g.leadGate.gain.value = 0;
+  g.delay = ctx.createDelay(1); g.fb = ctx.createGain(); g.fb.gain.value = 0.3;
+  g.kickBus = ctx.createWaveShaper();              // mild distortion so the kick is audible on phone speakers
+  const curve = new Float32Array(256); for (let i = 0; i < 256; i++) { const x = i / 128 - 1; curve[i] = Math.tanh(2.5 * x); }
+  g.kickBus.curve = curve;
+  g.analyser = ctx.createAnalyser(); g.analyser.fftSize = 128; g.analyser.smoothingTimeConstant = 0.78;
+  g.kickBus.connect(g.mix); g.pump.connect(g.mix); g.leadGate.connect(g.pump);
+  g.leadGate.connect(g.delay); g.delay.connect(g.fb); g.fb.connect(g.delay); g.delay.connect(g.mix);
+  g.mix.connect(g.hp); g.hp.connect(g.lp); g.lp.connect(g.comp); g.comp.connect(g.out);
+  g.out.connect(g.analyser); g.analyser.connect(ctx.destination);
+  g.bins = new Uint8Array(g.analyser.frequencyBinCount);
+  return g;
+}
+function env(param, t, peak, attack, decay) {
+  param.setValueAtTime(0.0001, t);
+  param.exponentialRampToValueAtTime(peak, t + attack);
+  param.exponentialRampToValueAtTime(0.0001, t + attack + decay);
+}
+function noiseHit(t, type, freq, peak, decay, dest = run.mix, q = 0.7) {
+  const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  s.buffer = NOISE; f.type = type; f.frequency.value = freq; f.Q.value = q;
+  env(g.gain, t, peak, 0.001, decay);
+  s.connect(f).connect(g).connect(dest); s.start(t, Math.random() * 0.3); s.stop(t + decay + 0.05);
+}
+function tone(t, type, freq, peak, decay, dest) {
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.type = type; o.frequency.value = freq; env(g.gain, t, peak, 0.002, decay);
+  o.connect(g).connect(dest); o.start(t); o.stop(t + decay + 0.05);
+}
+function kick(t, beat, vol = 1, big = false) {
+  const o = ctx.createOscillator(), g = ctx.createGain();
+  o.frequency.setValueAtTime(big ? 210 : 170, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.12);
+  env(g.gain, t, (big ? 1.2 : 0.9) * vol, 0.002, big ? 0.7 : 0.32);
+  o.connect(g).connect(run.kickBus); o.start(t); o.stop(t + 0.8);
+  noiseHit(t, "highpass", 3000, 0.22 * vol, 0.012, run.kickBus);             // the click you hear on small speakers
+  run.pump.gain.setValueAtTime(0.25, t); run.pump.gain.linearRampToValueAtTime(1, t + beat * 0.6);
+  run.kicks.push(t);
+}
+const hat = (t, open) => noiseHit(t, "highpass", 8000, open ? 0.16 : 0.1, open ? 0.16 : 0.035);
+function clap(t) { noiseHit(t, "bandpass", 1500, 0.5, 0.15, run.mix, 0.9); noiseHit(t + 0.012, "bandpass", 1300, 0.35, 0.12, run.mix, 0.9); }
+function snare(t, v) { noiseHit(t, "bandpass", 2200, v, 0.09, run.mix, 0.6); tone(t, "triangle", 190, v * 0.6, 0.06, run.mix); }
+function crash(t) { noiseHit(t, "highpass", 4000, 0.28, 1.6); }
+function impact(t, beat) { kick(t, beat, 1, true); crash(t); tone(t, "sine", 55, 0.8, 1.2, run.mix); run.impacts.push(t); }
+function bass(t, midi, dur, cutoff) {
+  const o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  o.type = "sawtooth"; o.frequency.value = mtof(midi);
+  f.type = "lowpass"; f.Q.value = 5; f.frequency.setValueAtTime(cutoff * 2.5, t); f.frequency.exponentialRampToValueAtTime(cutoff, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.3, t + 0.005);
+  g.gain.setValueAtTime(0.3, t + dur * 0.7); g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+  o.connect(f).connect(g).connect(run.pump); o.start(t); o.stop(t + dur + 0.02);
+}
+function pad(t, tones, dur, c0, c1, vol, attack) {
+  const f = ctx.createBiquadFilter(), g = ctx.createGain();
+  f.type = "lowpass"; f.Q.value = 0.8; f.frequency.setValueAtTime(c0, t); f.frequency.exponentialRampToValueAtTime(c1, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.linearRampToValueAtTime(vol, t + attack);
+  g.gain.setValueAtTime(vol, t + Math.max(attack, dur - 0.08)); g.gain.linearRampToValueAtTime(0.0001, t + dur);
+  f.connect(g).connect(run.pump);
+  for (const m of tones) for (const det of [-14, 0, 14]) {          // three detuned saws per note = "supersaw"
+    const o = ctx.createOscillator(); o.type = "sawtooth"; o.frequency.value = mtof(m); o.detune.value = det;
+    o.connect(f); o.start(t); o.stop(t + dur + 0.02);
+  }
+}
+function lead(t, midi, type, dur, vol, dest) {
+  const o = ctx.createOscillator(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  o.type = type; o.frequency.value = mtof(midi); f.type = "lowpass"; f.frequency.value = 3600;
+  env(g.gain, t, vol, 0.004, dur);
+  o.connect(f).connect(g).connect(dest); o.start(t); o.stop(t + dur + 0.05);
+}
+function riser(t, dur) {
+  const s = ctx.createBufferSource(), f = ctx.createBiquadFilter(), g = ctx.createGain();
+  s.buffer = NOISE; s.loop = true; f.type = "bandpass"; f.Q.value = 2;
+  f.frequency.setValueAtTime(400, t); f.frequency.exponentialRampToValueAtTime(9000, t + dur);
+  g.gain.setValueAtTime(0.0001, t); g.gain.exponentialRampToValueAtTime(0.3, t + dur); g.gain.setValueAtTime(0.0001, t + dur);
+  s.connect(f).connect(g).connect(run.mix); s.start(t); s.stop(t + dur + 0.01);
+  const o = ctx.createOscillator(), og = ctx.createGain();
+  o.type = "sawtooth"; o.frequency.setValueAtTime(110, t); o.frequency.exponentialRampToValueAtTime(880, t + dur);
+  og.gain.setValueAtTime(0.0001, t); og.gain.exponentialRampToValueAtTime(0.06, t + dur); og.gain.setValueAtTime(0.0001, t + dur);
+  o.connect(og).connect(run.mix); o.start(t); o.stop(t + dur + 0.01);
+  run.hp.frequency.cancelScheduledValues(t); run.hp.frequency.setValueAtTime(20, t);
+  run.hp.frequency.exponentialRampToValueAtTime(450, t + dur);      // thin out the bass to build tension
+}
+
+const ARP_SEQ = [0, 1, 2, 3, 2, 1, 0, 1, 0, 1, 2, 3, 2, 3, 2, 1];
+const wrap = (x, lo) => { while (x < lo) x += 12; while (x >= lo + 12) x -= 12; return x; };
+
+// Schedule all sounds for one 16th-note step of the song.
+function scheduleStep(g, t) {
+  const b = TL.bars[Math.floor(g / 16)]; if (!b) return;
+  const s = g % 16, sec = b.sec, i = b.i, len = sec.len, beatHit = s % 4 === 0, BEAT = b.stepDur * 4, BAR = BEAT * 4;
+  const act = ACTS[sec.act];
+  const lift = sec.bigPeak && sec.type === "drop" && i >= 12 ? 2 : 0;        // key change halfway through a mega drop
+  const [root, q] = PROGS[sec.phase % 4][i % 4];
+  const r = wrap(act.key + lift + root, -5);
+  const tones = (q === "m" ? [0, 3, 7] : [0, 4, 7]).map(x => 57 + r + x);
+  const bassNote = 45 + r, arp = [tones[0] + 12, tones[1] + 12, tones[2] + 12, tones[0] + 24];
+
+  if (sec.type === "valley") {
+    if (s === 0) pad(t, tones, BAR, 350 + 900 * i / len, 450 + 900 * (i + 1) / len, 0.07, BAR * 0.4);
+    if (beatHit) lead(t, arp[(i * 4 + s / 4) % 4] - 12, "triangle", BEAT * 0.9, 0.08, run.mix);
+    if (beatHit && i >= len / 2) kick(t, BEAT, 0.55);
+    if (i >= len - 4 && s % 4 === 2) hat(t, false);
+    if (i === 0 && s === 0) { run.hp.frequency.cancelScheduledValues(t); run.hp.frequency.setValueAtTime(20, t); }
+  } else if (sec.type === "groove") {
+    if (beatHit) kick(t, BEAT);
+    if (s === 4 || s === 12) clap(t);
+    if (s % 4 === 2) { hat(t, true); bass(t, bassNote, b.stepDur * 1.6, 500); }
+    if (sec.act >= 2 && s % 2 === 1) hat(t, false);
+    if (s === 0) pad(t, tones, BAR, 1100, 1300, 0.06, 0.05);
+  } else if (sec.type === "build") {
+    if (i === len - 1 && s >= 12) return;                                     // the silent beat before the drop
+    if (i === 0 && s === 0) riser(t, len * BAR - BEAT);
+    const p = (i * 16 + s) / (len * 16), every = p < 0.5 ? 4 : p < 0.75 ? 2 : 1;
+    if (s % every === 0) snare(t, 0.12 + 0.4 * p);
+    if (beatHit && i < len - 2) kick(t, BEAT);
+    if (s % 4 === 2 && i < len - 2) bass(t, bassNote, b.stepDur * 1.6, 500);
+    if (s === 0) pad(t, tones, BAR, 800 + 5000 * i / len, 800 + 5000 * (i + 1) / len, 0.07, 0.05);
+  } else if (sec.type === "drop") {
+    if (i === 0 && s === 0) { run.hp.frequency.cancelScheduledValues(t); run.hp.frequency.setValueAtTime(20, t); impact(t, BEAT); }
+    else if (beatHit) kick(t, BEAT);
+    if (s === 0 && i > 0 && i % 4 === 0 && (sec.bigPeak || i === 8)) crash(t);
+    if (s === 4 || s === 12) clap(t);
+    if (s % 4 === 2) hat(t, true); else if (s % 2 === 1) hat(t, false);
+    if (s % 4 !== 0) bass(t, bassNote + (s % 4 === 2 ? 12 : 0), b.stepDur * 0.9, 700);
+    const chord = tones.concat(tones[0] + 12);
+    if (act.stabs) { if ([0, 3, 6, 10, 12].includes(s)) pad(t, chord, b.stepDur * 2, 5000, 2500, 0.09, 0.005); }
+    else if (s === 0) pad(t, chord, BAR, 4500, 4500, 0.08, 0.01);
+    lead(t, arp[ARP_SEQ[s]], act.lead, b.stepDur * 0.9, act.lead === "triangle" ? 0.16 : 0.08, run.leadGate);
+  } else if (sec.type === "outro") {
+    if (i === 0 && s === 0) { impact(t, BEAT); pad(t, tones.concat(tones[0] + 12), BAR * 4, 4000, 600, 0.1, 0.01); }
+  }
+}
+
+// ---------- Game state ----------
+const params = new URLSearchParams(location.search);
+let state = "title", endedAt = 0, best = { score: 0, phase: 0 };
+try { best = Object.assign(best, JSON.parse(localStorage.getItem("bassdrop.best") || "{}")); } catch (e) {}
+
+function songNow() { return run ? ctx.currentTime - run.startTime - run.latency : 0; }
+
+async function start(fromPhase = 0) {
+  if (!ctx) {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    ctx = new AC({ latencyHint: "interactive" }); NOISE = makeNoise();
+  }
+  try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}   // iPhone: play with silent switch on
+  if (ctx.state !== "running") ctx.resume();
+  if (run) stopRun(run, 0.05);
+  const sec0 = TL.sections.find(s => s.phase === fromPhase && s.type === "valley");
+  const g = makeGraph();
+  run = Object.assign(g, {
+    fromPhase, startTime: ctx.currentTime + 0.3 - sec0.start,
+    latency: (ctx.outputLatency || 0) + (ctx.baseLatency || 0),
+    step: sec0.startBar * 16, cursor: TL.notes.findIndex(n => n.t >= sec0.start), notes: TL.notes.map(n => ({ ...n })),
+    combo: 0, maxCombo: 0, score: 0, energy: 100, perfect: 0, good: 0, miss: 0, stray: 0, offsets: [],
+    kicks: [], impacts: [], particles: [], fb: null, banner: null, sub: null, secIdx: -1, flash: 0, shake: 0,
+    gateOn: false, stopped: false, cleared: false, reachedPhase: fromPhase, lastFrame: performance.now(),
+  });
+  for (let k = 0; k < run.cursor; k++) run.notes[k].judged = true;
+  state = "play";
+  try { if (navigator.wakeLock) navigator.wakeLock.request("screen").catch(() => {}); } catch (e) {}
+}
+function stopRun(r, fade) {
+  r.stopped = true;
+  r.out.gain.cancelScheduledValues(ctx.currentTime);
+  r.out.gain.setTargetAtTime(0, ctx.currentTime, fade);
+  setTimeout(() => { try { r.out.disconnect(); } catch (e) {} }, 4000);
+}
+function finish(cleared) {
+  state = "end"; endedAt = performance.now(); run.cleared = cleared;
+  if (!cleared) { run.lp.frequency.cancelScheduledValues(ctx.currentTime); run.lp.frequency.setTargetAtTime(150, ctx.currentTime, 0.25); }
+  stopRun(run, cleared ? 0.8 : 0.35);
+  run.newBest = run.score > best.score;
+  best = { score: Math.max(best.score, run.score), phase: Math.max(best.phase, run.reachedPhase + 1) };
+  try { localStorage.setItem("bassdrop.best", JSON.stringify(best)); } catch (e) {}
+}
+// Audio scheduler: looks 150 ms ahead and books sounds on the audio clock.
+setInterval(() => {
+  if (!run || run.stopped || state !== "play") return;
+  while (run.startTime + stepTime(run.step) < ctx.currentTime + 0.15 && run.step < TL.bars.length * 16) {
+    scheduleStep(run.step, run.startTime + stepTime(run.step)); run.step++;
+  }
+}, 25);
+function stepTime(g) { const b = TL.bars[Math.floor(g / 16)]; return b ? b.start + (g % 16) * b.stepDur : TL.total; }
+
+// ---------- Judging ----------
+function judgeTap(t) {
+  let best = null, bd = Infinity;
+  for (let k = run.cursor; k < run.notes.length; k++) {
+    const n = run.notes[k]; if (n.t - t > CATCH) break; if (n.judged) continue;
+    const d = Math.abs(n.t - t); if (d < bd) { bd = d; best = n; }
+  }
+  if (!best || bd > CATCH) { stray(); return; }
+  const dt = t - best.t; best.judged = true;
+  if (Math.abs(dt) <= PERFECT) hit(best, "PERFECT", dt);
+  else if (Math.abs(dt) <= GOOD) hit(best, "GOOD", dt);
+  else miss(best, dt < 0 ? "TOO EARLY" : "TOO LATE");
+}
+function hit(n, kind, dt) {
+  run.combo++; run.maxCombo = Math.max(run.maxCombo, run.combo); run.offsets.push(dt);
+  const mult = Math.min(4, 1 + Math.floor(run.combo / 10));
+  if (kind === "PERFECT") { run.perfect++; run.score += 300 * mult; run.energy = Math.min(100, run.energy + 2); burst(n.sec); }
+  else { run.good++; run.score += 100 * mult; run.energy = Math.min(100, run.energy + 1); }
+  run.flash = 1;
+  feedback(kind, kind === "GOOD" ? `${Math.round(Math.abs(dt) * 1000)} ms ${dt < 0 ? "early" : "late"}` : "", kind === "PERFECT" ? "#7dffb2" : "#7cc8ff");
+}
+function miss(n, label = "MISS") {
+  n.judged = true; run.miss++; run.combo = 0; run.energy -= 8 + 4 * n.sec.d; muffle(); feedback(label, "", "#ff5c7a");
+}
+function stray() { run.stray++; run.combo = 0; run.energy -= 4; feedback("OFF BEAT", "", "#ff9f5c"); }
+function muffle() {
+  const c = ctx.currentTime; run.lp.frequency.cancelScheduledValues(c);
+  run.lp.frequency.setValueAtTime(700, c); run.lp.frequency.setTargetAtTime(20000, c + 0.05, 0.18);
+}
+function feedback(text, sub, color) { run.fb = { text, sub, color, t0: performance.now() }; }
+
+// ---------- Input ----------
+const cv = document.getElementById("c"), g2 = cv.getContext("2d");
+let W = 0, H = 0, safe = { t: 0, r: 0, b: 0, l: 0 }, buttons = [];
+const pauseBtn = () => ({ x: safe.l + 10, y: safe.t + 10, w: 48, h: 48 });
+const inRect = (x, y, r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  const x = e.clientX, y = e.clientY;
+  if (state === "title") return start(Math.max(0, Math.min(PHASES - 1, (parseInt(params.get("phase"), 10) || 1) - 1)));
+  if (state === "paused") { ctx.resume(); state = "play"; return; }
+  if (state === "end") {
+    if (performance.now() - endedAt < 1200) return;
+    for (const bt of buttons) if (inRect(x, y, bt)) return start(bt.phase);
+    return;
+  }
+  if (state !== "play") return;
+  if (inRect(x, y, pauseBtn())) return pause();
+  // The tap happened at e.timeStamp; convert that moment to song time on the audio clock.
+  let age = (performance.now() - e.timeStamp) / 1000; if (!(age >= 0 && age < 0.2)) age = 0;
+  judgeTap(ctx.currentTime - age - run.startTime - run.latency);
+});
+cv.addEventListener("contextmenu", e => e.preventDefault());
+function pause() { if (state === "play") { ctx.suspend(); state = "paused"; } }
+document.addEventListener("visibilitychange", () => { if (document.hidden) pause(); });
+
+// ---------- Drawing ----------
+const DISPLAY = '"Unbounded", "Arial Black", system-ui, sans-serif', BODY = '"Space Grotesk", system-ui, sans-serif';
+function resize() {
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  W = innerWidth; H = innerHeight; cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  g2.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const cs = getComputedStyle(document.getElementById("safe"));
+  safe = { t: parseFloat(cs.paddingTop) || 0, r: parseFloat(cs.paddingRight) || 0, b: parseFloat(cs.paddingBottom) || 0, l: parseFloat(cs.paddingLeft) || 0 };
+}
+addEventListener("resize", resize); resize();
+try { document.fonts.load(`800 40px ${DISPLAY}`); document.fonts.load(`700 20px ${BODY}`); } catch (e) {}
+
+function text(str, x, y, size, weight, family, color, align = "center", alpha = 1) {
+  g2.globalAlpha = Math.max(0, Math.min(1, alpha)); g2.fillStyle = color; g2.font = `${weight} ${size}px ${family}`;
+  g2.textAlign = align; g2.textBaseline = "middle"; g2.fillText(str, x, y); g2.globalAlpha = 1;
+}
+const fmt = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+const hueOf = sec => ACTS[sec.act].hue + ({ valley: -25, groove: 0, build: 25, drop: 55, outro: 0 })[sec.type];
+function hypeOf(sec, now) {
+  if (sec.type === "build") return 0.45 + 0.5 * (now - sec.start) / (sec.end - sec.start);
+  return ({ valley: 0.2, groove: 0.5, drop: 1, outro: 0.4 })[sec.type];
+}
+function sectionAt(t) { let lo = 0, hi = TL.sections.length - 1; while (lo < hi) { const m = (lo + hi + 1) >> 1; if (TL.sections[m].start <= t) lo = m; else hi = m - 1; } return lo; }
+function burst(sec) {
+  const cx = W / 2, cy = H * 0.47, R = Math.min(W, H) * 0.15, hue = hueOf(sec);
+  for (let k = 0; k < 18; k++) {
+    const a = Math.random() * Math.PI * 2, v = 120 + Math.random() * 220;
+    run.particles.push({ x: cx + Math.cos(a) * R, y: cy + Math.sin(a) * R, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 0.6, hue });
+  }
+}
+
+function update(dt) {
+  if (state !== "play") return;
+  const now = songNow();
+  while (run.cursor < run.notes.length && run.notes[run.cursor].judged) run.cursor++;
+  for (let k = run.cursor; k < run.notes.length && run.notes[k].t < now - GOOD; k++) if (!run.notes[k].judged) miss(run.notes[k]);
+  const si = sectionAt(Math.max(0, now)), sec = TL.sections[si];
+  if (si !== run.secIdx) {
+    run.secIdx = si; run.reachedPhase = Math.max(run.reachedPhase, sec.phase);
+    if (sec.label) run.banner = { text: sec.label, t0: performance.now() };
+    if (sec.type === "drop") run.shake = 1;
+  }
+  if (sec.type === "valley") run.energy = Math.min(100, run.energy + 3 * dt);   // valleys are a rest: energy refills
+  const want = sec.type === "drop" && (sec.bigPeak || run.combo >= 8);
+  if (want !== run.gateOn) {
+    run.gateOn = want; run.leadGate.gain.setTargetAtTime(want ? 1 : 0, ctx.currentTime, 0.05);
+    if (want && !sec.bigPeak) run.sub = { text: "HYPE LAYER ON", t0: performance.now() };
+  }
+  if (run.energy <= 0) { run.energy = 0; finish(false); }
+  else if (now > TL.total - 2) finish(true);
+}
+
+function drawRings(cx, cy, R, now, hue, pulse, hype) {
+  const maxR = Math.min(W, H) * 0.5;
+  // spectrum bars around the circle
+  if (run) {
+    run.analyser.getByteFrequencyData(run.bins);
+    const n = 24;
+    g2.lineWidth = 3; g2.lineCap = "round";
+    for (let k = 0; k < n * 2; k++) {
+      const v = run.bins[1 + (k < n ? k : 2 * n - 1 - k)] / 255, len = Math.pow(v, 1.6) * R * 1.1;
+      const a = (k / (n * 2)) * Math.PI * 2 - Math.PI / 2;
+      g2.strokeStyle = `hsla(${hue + k * 3}, 100%, 65%, ${0.25 + 0.5 * v})`;
+      g2.beginPath(); g2.moveTo(cx + Math.cos(a) * (R + 10), cy + Math.sin(a) * (R + 10));
+      g2.lineTo(cx + Math.cos(a) * (R + 10 + len), cy + Math.sin(a) * (R + 10 + len)); g2.stroke();
+    }
+  }
+  g2.fillStyle = `hsla(${hue}, 100%, 55%, ${0.06 + 0.22 * pulse * hype})`;
+  g2.beginPath(); g2.arc(cx, cy, R, 0, Math.PI * 2); g2.fill();
+  const f = run ? run.flash : 0;
+  g2.lineWidth = 4 + 6 * f; g2.strokeStyle = f > 0.05 ? `hsla(${hue}, 100%, ${75 + 20 * f}%, 1)` : "rgba(244,240,255,0.85)";
+  g2.beginPath(); g2.arc(cx, cy, R, 0, Math.PI * 2); g2.stroke();
+  if (!run) return;
+  for (let k = run.cursor; k < run.notes.length; k++) {
+    const n = run.notes[k], ahead = n.t - now;
+    if (ahead > n.approach) break;
+    if (n.judged || ahead < -GOOD) continue;
+    const r = R + Math.max(0, ahead) / n.approach * (maxR - R);
+    g2.lineWidth = 5; g2.strokeStyle = `hsla(${hueOf(n.sec)}, 100%, 66%, ${1 - 0.65 * Math.max(0, ahead) / n.approach})`;
+    g2.beginPath(); g2.arc(cx, cy, r, 0, Math.PI * 2); g2.stroke();
+  }
+}
+
+function drawTitle(ts) {
+  const cx = W / 2, cy = H * 0.42, R = Math.min(W, H) * 0.15, beat = 60 / 124, ph = (ts / 1000) % beat / beat;
+  const pulse = Math.exp(-ph * 6);
+  const g = g2.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.7);
+  g.addColorStop(0, `hsla(285, 100%, 50%, ${0.12 + 0.18 * pulse})`); g.addColorStop(1, "rgba(7,4,13,0)");
+  g2.fillStyle = g; g2.fillRect(0, 0, W, H);
+  for (let k = 0; k < 3; k++) {
+    const p = ((ts / 1000 / beat + k / 3) % 1);
+    g2.lineWidth = 4; g2.strokeStyle = `hsla(${285 + k * 30}, 100%, 66%, ${p})`;
+    g2.beginPath(); g2.arc(cx, cy, R + (1 - p) * Math.min(W, H) * 0.32, 0, Math.PI * 2); g2.stroke();
+  }
+  g2.lineWidth = 4; g2.strokeStyle = "rgba(244,240,255,0.9)"; g2.beginPath(); g2.arc(cx, cy, R, 0, Math.PI * 2); g2.stroke();
+  const ts1 = Math.min(W * 0.115, 60);
+  text("BASS DROP", cx, safe.t + Math.max(64, H * 0.11), ts1, 800, DISPLAY, "#f4f0ff");
+  text("20-minute rhythm run · 16 phases", cx, safe.t + Math.max(64, H * 0.11) + ts1 * 0.85, 15, 500, BODY, "#c9bfe6");
+  text("Tap anywhere when a ring", cx, cy - 10, 15, 700, BODY, "#f4f0ff");
+  text("hits the circle", cx, cy + 12, 15, 700, BODY, "#f4f0ff");
+  text("TAP TO START", cx, H * 0.72, 22, 800, DISPLAY, `hsl(150, 100%, ${62 + 14 * pulse}%)`);
+  if (best.score) text(`Best ${best.score.toLocaleString()} · reached phase ${best.phase}`, cx, H * 0.72 + 34, 14, 500, BODY, "#c9bfe6");
+  const by = H - safe.b - 50;
+  text("Use the phone speaker or wired headphones.", cx, by, 13, 500, BODY, "#a99fc4");
+  text("Bluetooth adds delay. No sound on iPhone? Check silent mode.", cx, by + 20, 12, 500, BODY, "#a99fc4");
+}
+
+function drawGame(ts, dt) {
+  const now = songNow(), sec = TL.sections[sectionAt(Math.max(0, now))];
+  const hue = hueOf(sec), hype = hypeOf(sec, now);
+  const heard = ctx.currentTime - run.latency;
+  while (run.kicks.length > 1 && run.kicks[1] <= heard) run.kicks.shift();
+  const pulse = run.kicks.length && run.kicks[0] <= heard ? Math.exp(-(heard - run.kicks[0]) * 9) : 0;
+  run.flash *= Math.exp(-dt * 8); run.shake *= Math.exp(-dt * 4);
+
+  g2.save();
+  if (run.shake > 0.02) g2.translate((Math.random() - 0.5) * 14 * run.shake, (Math.random() - 0.5) * 14 * run.shake);
+  const cx = W / 2, cy = H * 0.47, R = Math.min(W, H) * 0.15;
+  const grad = g2.createRadialGradient(cx, cy, 0, cx, cy, Math.max(W, H) * 0.8);
+  grad.addColorStop(0, `hsla(${hue}, 100%, 50%, ${0.07 + 0.33 * pulse * hype})`); grad.addColorStop(1, "rgba(7,4,13,0)");
+  g2.fillStyle = grad; g2.fillRect(-20, -20, W + 40, H + 40);
+  drawRings(cx, cy, R, now, hue, pulse, hype);
+
+  // particles
+  for (const p of run.particles) { p.x += p.vx * dt; p.y += p.vy * dt; p.life -= dt;
+    g2.fillStyle = `hsla(${p.hue}, 100%, 70%, ${Math.max(0, p.life / 0.6)})`; g2.fillRect(p.x - 2, p.y - 2, 4, 4); }
+  run.particles = run.particles.filter(p => p.life > 0);
+
+  // combo in the circle
+  if (run.combo > 0) {
+    const mult = Math.min(4, 1 + Math.floor(run.combo / 10));
+    text(String(run.combo), cx, cy - 4, R * 0.5, 800, DISPLAY, "#f4f0ff");
+    text(mult > 1 ? `COMBO ×${mult}` : "COMBO", cx, cy + R * 0.42, 12, 700, BODY, "#c9bfe6");
+  }
+  // judgement text
+  if (run.fb) {
+    const age = (performance.now() - run.fb.t0) / 1000, y = cy + R + Math.min(W, H) * 0.2;
+    text(run.fb.text, cx, y - age * 20, 26 * (1 + 0.25 * Math.exp(-age * 12)), 800, DISPLAY, run.fb.color, "center", 1 - age / 0.7);
+    if (run.fb.sub) text(run.fb.sub, cx, y + 26 - age * 20, 14, 500, BODY, "#c9bfe6", "center", 1 - age / 0.7);
+  }
+  g2.restore();
+
+  // section banner
+  if (run.banner) {
+    const age = (performance.now() - run.banner.t0) / 1000;
+    const big = /DROP/.test(run.banner.text), size = big ? Math.min(W * 0.1, 46) : Math.min(W * 0.05, 20);
+    text(run.banner.text, cx, safe.t + 112, size * (1 + 0.3 * Math.exp(-age * 10)), 800, DISPLAY, big ? `hsl(${hue}, 100%, 72%)` : "#f4f0ff", "center", Math.min(1, 2.2 - age));
+  }
+  if (run.sub) { const age = (performance.now() - run.sub.t0) / 1000;
+    text(run.sub.text, cx, safe.t + 146, 14, 700, BODY, `hsl(${hue + 40}, 100%, 75%)`, "center", Math.min(1, 2 - age)); }
+
+  // HUD: pause button, phase, score, progress
+  const pb = pauseBtn();
+  g2.fillStyle = "rgba(244,240,255,0.12)"; g2.beginPath(); g2.arc(pb.x + 24, pb.y + 24, 20, 0, Math.PI * 2); g2.fill();
+  g2.fillStyle = "#f4f0ff"; g2.fillRect(pb.x + 17, pb.y + 16, 5, 16); g2.fillRect(pb.x + 26, pb.y + 16, 5, 16);
+  text(`PHASE ${sec.phase + 1}/${PHASES}`, pb.x + 58, pb.y + 16, 14, 700, BODY, "#f4f0ff", "left");
+  text(`${sec.bpm} BPM`, pb.x + 58, pb.y + 34, 12, 500, BODY, "#a99fc4", "left");
+  text(run.score.toLocaleString(), W - safe.r - 16, pb.y + 16, 22, 700, BODY, "#f4f0ff", "right");
+  text(`${fmt(Math.max(0, now))} / ${fmt(TL.total)}`, W - safe.r - 16, pb.y + 38, 12, 500, BODY, "#a99fc4", "right");
+  const px = safe.l + 16, pw = W - safe.l - safe.r - 32, py = pb.y + 60;
+  g2.fillStyle = "rgba(244,240,255,0.12)"; g2.fillRect(px, py, pw, 3);
+  g2.fillStyle = `hsl(${hue}, 100%, 66%)`; g2.fillRect(px, py, pw * Math.max(0, now) / TL.total, 3);
+  for (const s of TL.sections) if (s.type === "valley") { g2.fillStyle = "rgba(244,240,255,0.35)"; g2.fillRect(px + pw * s.start / TL.total, py - 2, 1.5, 7); }
+
+  // energy bar
+  const ey = H - safe.b - 26, ew = W - safe.l - safe.r - 32, e = Math.max(0, run.energy) / 100;
+  text("ENERGY", safe.l + 16, ey - 14, 11, 700, BODY, "#a99fc4", "left");
+  if (sec.type === "valley") text("RECHARGING", W - safe.r - 16, ey - 14, 11, 700, BODY, "#7dffb2", "right");
+  g2.fillStyle = "rgba(244,240,255,0.12)"; g2.fillRect(safe.l + 16, ey, ew, 8);
+  g2.fillStyle = `hsl(${Math.round(e * 140)}, 90%, 58%)`; g2.fillRect(safe.l + 16, ey, ew * e, 8);
+}
+
+function drawOverlay(title, lines, btns) {
+  g2.fillStyle = "rgba(7,4,13,0.82)"; g2.fillRect(0, 0, W, H);
+  const cx = W / 2; let y = safe.t + H * 0.16;
+  text(title, cx, y, Math.min(W * 0.085, 40), 800, DISPLAY, "#f4f0ff"); y += 56;
+  for (const [str, size, color, weight] of lines) { text(str, cx, y, size, weight || 600, size > 30 ? DISPLAY : BODY, color); y += size * 1.25 + 8; }
+  buttons = [];
+  y = Math.max(y + 16, H * 0.68);
+  const ready = performance.now() - endedAt > 1200;
+  for (const bt of btns) {
+    const w = Math.min(300, W - 48), r = { x: cx - w / 2, y, w, h: 52, phase: bt.phase };
+    g2.fillStyle = bt.primary ? `rgba(125,255,178,${ready ? 0.95 : 0.35})` : `rgba(244,240,255,${ready ? 0.14 : 0.06})`;
+    g2.beginPath(); g2.roundRect ? g2.roundRect(r.x, r.y, r.w, r.h, 26) : g2.rect(r.x, r.y, r.w, r.h); g2.fill();
+    text(bt.label, cx, y + 27, 15, 800, DISPLAY, bt.primary ? "#07040d" : "#f4f0ff");
+    buttons.push(r); y += 64;
+  }
+}
+function drawEnd() {
+  const n = run.perfect + run.good + run.miss;
+  const acc = n ? (300 * run.perfect + 100 * run.good) / (300 * n) : 0;
+  const grade = !run.cleared ? "" : acc >= 0.95 ? "S" : acc >= 0.85 ? "A" : acc >= 0.7 ? "B" : acc >= 0.5 ? "C" : "D";
+  const avg = run.offsets.length ? run.offsets.reduce((a, b) => a + b, 0) / run.offsets.length * 1000 : 0;
+  const timing = Math.abs(avg) < 10 ? "Your timing is centred on the beat" : `You tap ${Math.round(Math.abs(avg))} ms ${avg < 0 ? "early" : "late"} on average`;
+  const lines = [];
+  if (grade) lines.push([`GRADE ${grade}`, 44, "#7dffb2", 800]);
+  lines.push([run.score.toLocaleString() + (run.newBest ? "  NEW BEST" : ""), 26, "#f4f0ff", 700]);
+  lines.push([`Reached phase ${run.reachedPhase + 1} of ${PHASES}`, 15, "#c9bfe6"]);
+  lines.push([`Perfect ${run.perfect} · Good ${run.good} · Miss ${run.miss}`, 15, "#c9bfe6"]);
+  lines.push([`Max combo ${run.maxCombo}`, 15, "#c9bfe6"]);
+  if (run.offsets.length > 10) lines.push([timing, 14, "#a99fc4", 500]);
+  const btns = run.cleared ? [{ label: "PLAY AGAIN", phase: 0, primary: true }]
+    : [{ label: `RETRY PHASE ${run.reachedPhase + 1}`, phase: run.reachedPhase, primary: true }, { label: "START OVER", phase: 0 }];
+  drawOverlay(run.cleared ? "YOU MADE IT" : "ENERGY OUT", lines, btns);
+}
+
+let lastTs = performance.now();
+function frame(ts) {
+  requestAnimationFrame(frame);
+  const dt = Math.min(0.05, (ts - lastTs) / 1000); lastTs = ts;
+  update(dt);
+  g2.fillStyle = "#07040d"; g2.fillRect(0, 0, W, H);
+  if (state === "title") drawTitle(ts);
+  else {
+    drawGame(ts, dt);
+    if (state === "paused") drawOverlay("PAUSED", [["Tap anywhere to resume", 16, "#c9bfe6"]], []);
+    if (state === "end") drawEnd();
+  }
+}
+requestAnimationFrame(frame);
+
+// Hooks for automated tests only.
+window.__bassdrop = { TL, songNow, start, finish, get state() { return state; }, get run() { return run; }, get ctx() { return ctx; }, get buttons() { return buttons; } };
+</script>
