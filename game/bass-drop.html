@@ -243,7 +243,7 @@ function scheduleStep(g, t) {
 
 // ---------- Game state ----------
 const params = new URLSearchParams(location.search);
-let state = "title", endedAt = 0, best = { score: 0, phase: 0 };
+let state = "title", audioBlocked = false, endedAt = 0, best = { score: 0, phase: 0 };
 try { best = Object.assign(best, JSON.parse(localStorage.getItem("bassdrop.best") || "{}")); } catch (e) {}
 
 function songNow() { return run ? ctx.currentTime - run.startTime - run.latency : 0; }
@@ -254,7 +254,13 @@ async function start(fromPhase = 0) {
     ctx = new AC({ latencyHint: "interactive" }); NOISE = makeNoise();
   }
   try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}   // iPhone: play with silent switch on
-  if (ctx.state !== "running") ctx.resume();
+  // Phones only allow sound after a finger lifts (click). Play a silent sound to unlock, then wait until audio really runs.
+  try { const s = ctx.createBufferSource(); s.buffer = ctx.createBuffer(1, 1, 22050); s.connect(ctx.destination); s.start(0); } catch (e) {}
+  if (ctx.state !== "running") {
+    const ok = await Promise.race([ctx.resume().then(() => true, () => false), new Promise(r => setTimeout(() => r(false), 2000))]);
+    if (!ok || ctx.state !== "running") { audioBlocked = true; state = "title"; return; }
+  }
+  audioBlocked = false;
   if (run) stopRun(run, 0.05);
   const sec0 = TL.sections.find(s => s.phase === fromPhase && s.type === "valley");
   const g = makeGraph();
@@ -330,16 +336,20 @@ let W = 0, H = 0, safe = { t: 0, r: 0, b: 0, l: 0 }, buttons = [];
 const pauseBtn = () => ({ x: safe.l + 10, y: safe.t + 10, w: 48, h: 48 });
 const inRect = (x, y, r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
 
-cv.addEventListener("pointerdown", e => {
-  e.preventDefault();
+// Menus react on click (after the finger lifts): that is the moment phones allow sound to start.
+cv.addEventListener("click", e => {
   const x = e.clientX, y = e.clientY;
   if (state === "title") return start(Math.max(0, Math.min(PHASES - 1, (parseInt(params.get("phase"), 10) || 1) - 1)));
-  if (state === "paused") { ctx.resume(); state = "play"; return; }
+  if (state === "paused") { ctx.resume().then(() => { state = "play"; }); return; }
   if (state === "end") {
     if (performance.now() - endedAt < 1200) return;
     for (const bt of buttons) if (inRect(x, y, bt)) return start(bt.phase);
-    return;
   }
+});
+// Gameplay taps react on finger-down, for the most precise timing.
+cv.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  const x = e.clientX, y = e.clientY;
   if (state !== "play") return;
   if (inRect(x, y, pauseBtn())) return pause();
   // The tap happened at e.timeStamp; convert that moment to song time on the audio clock.
@@ -450,7 +460,8 @@ function drawTitle(ts) {
   text("20-minute rhythm run · 16 phases", cx, safe.t + Math.max(64, H * 0.11) + ts1 * 0.85, 15, 500, BODY, "#c9bfe6");
   text("Tap anywhere when a ring", cx, cy - 10, 15, 700, BODY, "#f4f0ff");
   text("hits the circle", cx, cy + 12, 15, 700, BODY, "#f4f0ff");
-  text("TAP TO START", cx, H * 0.72, 22, 800, DISPLAY, `hsl(150, 100%, ${62 + 14 * pulse}%)`);
+  text(audioBlocked ? "TAP AGAIN TO START SOUND" : "TAP TO START", cx, H * 0.72, audioBlocked ? 17 : 22, 800, DISPLAY, `hsl(150, 100%, ${62 + 14 * pulse}%)`);
+  if (audioBlocked) text("Your phone blocked the sound. Check silent mode, then tap.", cx, H * 0.72 - 34, 13, 500, BODY, "#ff9f5c");
   if (best.score) text(`Best ${best.score.toLocaleString()} · reached phase ${best.phase}`, cx, H * 0.72 + 34, 14, 500, BODY, "#c9bfe6");
   const by = H - safe.b - 50;
   text("Use the phone speaker or wired headphones.", cx, by, 13, 500, BODY, "#a99fc4");

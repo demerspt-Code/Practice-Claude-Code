@@ -44,7 +44,7 @@ const stats = page => page.evaluate(() => { const r = window.__bassdrop.run;
 
 server.listen(0, "127.0.0.1", async () => {
   const port = server.address().port;
-  const browser = await chromium.launch({ args: ["--autoplay-policy=no-user-gesture-required"] });
+  const browser = await chromium.launch();   // real phone audio rules: sound only after a tap
   try {
     // ---- 1. The generated song plan (instant, no audio) ----
     {
@@ -97,7 +97,7 @@ server.listen(0, "127.0.0.1", async () => {
       await page.touchscreen.tap(195, 420);
       const t0 = await page.evaluate(() => window.__bassdrop.songNow());
       await page.evaluate(t => window.__robot(70, t + 25), t0);
-      await page.waitForFunction(t => window.__bassdrop.songNow() > t + 26, t0, { timeout: 60000, polling: 250 });
+      await page.waitForFunction(t => window.__bassdrop.songNow() > t + 25.08, t0, { timeout: 60000, polling: 250 });
       const s = await stats(page);
       check(s.good > 10 && s.perfect <= 2 && s.miss === 0, `70 ms-late robot gets GOOD (P ${s.perfect}, G ${s.good}, M ${s.miss})`);
       check(Math.abs(s.avgMs - 70) < 20, `measured average offset ${s.avgMs.toFixed(0)} ms (expected ~70)`);
