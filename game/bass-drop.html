@@ -262,7 +262,8 @@ try { best = Object.assign(best, JSON.parse(localStorage.getItem("bassdrop.best"
 
 function songNow() { return run ? ctx.currentTime - run.startTime - run.latency : 0; }
 
-async function start(fromPhase = 0) {
+// Phones only allow sound after a finger lifts (click). Returns true once audio is really running.
+async function ensureAudio() {
   if (!ctx) {
     const AC = window.AudioContext || window.webkitAudioContext;
     ctx = new AC({ latencyHint: "interactive" }); NOISE = makeNoise();
@@ -272,9 +273,13 @@ async function start(fromPhase = 0) {
   try { const s = ctx.createBufferSource(); s.buffer = ctx.createBuffer(1, 1, 22050); s.connect(ctx.destination); s.start(0); } catch (e) {}
   if (ctx.state !== "running") {
     const ok = await Promise.race([ctx.resume().then(() => true, () => false), new Promise(r => setTimeout(() => r(false), 2000))]);
-    if (!ok || ctx.state !== "running") { audioBlocked = true; state = "title"; return; }
+    if (!ok || ctx.state !== "running") { audioBlocked = true; state = "title"; return false; }
   }
   audioBlocked = false;
+  return true;
+}
+async function start(fromPhase = 0) {
+  if (!(await ensureAudio())) return;
   if (run) stopRun(run, 0.05);
   const sec0 = TL.sections.find(s => s.phase === fromPhase && s.type === "valley");
   const g = makeGraph();
@@ -312,6 +317,83 @@ setInterval(() => {
   }
 }, 25);
 function stepTime(g) { const b = TL.bars[Math.floor(g / 16)]; return b ? b.start + (g % 16) * b.stepDur : TL.total; }
+
+// ---------- Calibration: tap along to a test beat, sound only ----------
+// No rings while tapping, so the result measures what you HEAR, not what you see.
+const CAL_BPM = 80, CAL_COUNTIN = 4, CAL_BEATS = 16;   // slow beat: 750 ms apart, so long delays aren't confused with the next beat
+let cal = null;
+async function startCalibration() {
+  if (!(await ensureAudio())) return;
+  if (run) stopRun(run, 0.05);
+  run = Object.assign(makeGraph(), { kicks: [], impacts: [], stopped: true });
+  const beat = 60 / CAL_BPM, t0 = ctx.currentTime + 0.4, n = CAL_COUNTIN + CAL_BEATS;
+  for (let k = 0; k < n; k++) {
+    const t = t0 + k * beat;
+    kick(t, beat, k % 4 === 0 ? 1 : 0.8);
+    hat(t + beat / 2, k >= CAL_COUNTIN);
+    if (k % 4 === 0) pad(t, [57, 60, 64].map(m => m + [0, -4, 3, -2][(k / 4) % 4]), beat * 4, 1200, 1400, 0.05, 0.05);
+  }
+  cal = { t0, beat, n, offsets: [], taps: 0, flash: 0, phase: "listen",
+    latency: (ctx.outputLatency || 0) + (ctx.baseLatency || 0) };
+  state = "calibrate";
+}
+function calTap(e) {
+  if (!cal || cal.phase === "result") return;
+  let age = (performance.now() - e.timeStamp) / 1000; if (!(age >= 0 && age < 0.2)) age = 0;
+  const t = ctx.currentTime - age - cal.latency - cal.t0;           // raw: no device shift applied
+  // Taps usually come AFTER the beat they belong to (the sound arrives late), so the window leans late:
+  // from 30% of a beat early to 70% late, i.e. −225 ms to +525 ms at 80 BPM.
+  const k = Math.floor(t / cal.beat + 0.3);
+  cal.flash = 1;
+  if (k < CAL_COUNTIN || k >= cal.n) return;                          // ignore count-in taps
+  cal.taps++; cal.offsets.push(t - k * cal.beat);
+}
+function finishCalibration() {
+  const o = cal.offsets.slice().sort((a, b) => a - b);
+  const median = a => a.length ? (a.length % 2 ? a[(a.length - 1) / 2] : (a[a.length / 2 - 1] + a[a.length / 2]) / 2) : 0;
+  cal.phase = "result";
+  cal.ms = Math.round(median(o) * 1000);
+  cal.spread = Math.round(median(o.map(x => Math.abs(x - median(o)))) * 1000);   // median absolute deviation
+  cal.valid = o.length >= 8 && cal.spread <= 45 && cal.ms >= -100 && cal.ms <= 400;
+  stopRun(run, 0.3);
+}
+function updateCalibration() {
+  if (state !== "calibrate" || !cal || cal.phase === "result") return;
+  const k = Math.floor((ctx.currentTime - cal.latency - cal.t0) / cal.beat);
+  cal.phase = k < CAL_COUNTIN ? "listen" : "tap";
+  if (ctx.currentTime - cal.latency > cal.t0 + cal.n * cal.beat + 0.3) finishCalibration();
+}
+function drawCalibration(dt) {
+  const cx = W / 2, cy = H * 0.45, R = Math.min(W, H) * 0.18;
+  buttons = [];
+  if (cal.phase !== "result") {
+    cal.flash *= Math.exp(-dt * 10);
+    text("CALIBRATE", cx, safe.t + H * 0.12, Math.min(W * 0.085, 36), 800, DISPLAY, "#f4f0ff");
+    g2.fillStyle = `rgba(125,200,255,${0.08 + 0.5 * cal.flash})`; g2.beginPath(); g2.arc(cx, cy, R, 0, Math.PI * 2); g2.fill();
+    g2.lineWidth = 4; g2.strokeStyle = "rgba(244,240,255,0.85)"; g2.beginPath(); g2.arc(cx, cy, R, 0, Math.PI * 2); g2.stroke();
+    if (cal.phase === "listen") {
+      const k = Math.max(0, Math.floor((ctx.currentTime - cal.latency - cal.t0) / cal.beat));
+      text(String(CAL_COUNTIN - Math.min(CAL_COUNTIN - 1, k)), cx, cy, R * 0.7, 800, DISPLAY, "#f4f0ff");
+      text("Listen. Start tapping after the count.", cx, cy + R + 44, 15, 700, BODY, "#c9bfe6");
+    } else {
+      text(`${cal.taps} / ${CAL_BEATS}`, cx, cy, R * 0.45, 800, DISPLAY, "#f4f0ff");
+      text("Tap anywhere on every kick drum.", cx, cy + R + 44, 15, 700, BODY, "#f4f0ff");
+      text("Go by sound. Closing your eyes helps.", cx, cy + R + 68, 13, 500, BODY, "#a99fc4");
+    }
+    text(`Listening with: ${device().label}`, cx, H - safe.b - 30, 12, 500, BODY, "#a99fc4");
+    return;
+  }
+  const quality = cal.spread <= 15 ? "great" : cal.spread <= 30 ? "good" : cal.spread <= 45 ? "okay" : "too scattered";
+  const lines = cal.offsets.length < 8 ? [["Not enough taps to measure.", 16, "#ff9f5c", 700], ["Tap on every beat after the count.", 13, "#c9bfe6", 500]]
+    : [[`Your delay: ${signed(cal.ms)}`, 30, "#7dffb2", 800],
+       [`Consistency: ±${cal.spread} ms (${quality})`, 15, cal.valid ? "#c9bfe6" : "#ff9f5c", 600],
+       [cal.valid ? "Save to use this in the game." : "Your taps were too spread out to trust. Try again.", 13, "#a99fc4", 500]];
+  const btns = [];
+  if (cal.valid) btns.push({ label: "SAVE", primary: true, action: () => { audioSet.fine = cal.ms - device().ms; saveAudio(); cal = null; state = "settings"; } });
+  btns.push({ label: "TRY AGAIN", primary: !cal.valid, action: () => startCalibration() });
+  btns.push({ label: "BACK", small: true, action: () => { cal = null; state = "settings"; } });
+  drawOverlay("CALIBRATE", lines, btns);
+}
 
 // ---------- Judging ----------
 function judgeTap(t) {
@@ -355,7 +437,7 @@ cv.addEventListener("click", e => {
   const x = e.clientX, y = e.clientY;
   if (state === "paused") { ctx.resume().then(() => { state = "play"; }); return; }
   if (state === "end" && performance.now() - endedAt < 1200) return;
-  if (state === "title" || state === "settings" || state === "end")
+  if (state === "title" || state === "settings" || state === "end" || state === "calibrate")
     for (const bt of buttons) if (inRect(x, y, bt)) return bt.action();
 });
 const startPhase = () => Math.max(0, Math.min(PHASES - 1, (parseInt(params.get("phase"), 10) || 1) - 1));
@@ -363,6 +445,7 @@ const startPhase = () => Math.max(0, Math.min(PHASES - 1, (parseInt(params.get("
 cv.addEventListener("pointerdown", e => {
   e.preventDefault();
   const x = e.clientX, y = e.clientY;
+  if (state === "calibrate") return calTap(e);
   if (state !== "play") return;
   if (inRect(x, y, pauseBtn())) return pause();
   // The tap happened at e.timeStamp; convert that moment to song time on the audio clock.
@@ -598,20 +681,17 @@ function drawEnd() {
 function drawSettings() {
   const lines = [
     ["What are you listening with?", 16, "#f4f0ff", 700],
-    ["Wireless earbuds play the sound late. The game", 13, "#c9bfe6", 500],
-    ["shifts rings and judging to match what you hear.", 13, "#c9bfe6", 500],
+    ["Wireless earbuds play the sound late.", 13, "#c9bfe6", 500],
+    [`Timing shift: ${signed(offsetMs())}`, 15, "#7dffb2", 700],
   ];
   drawOverlay("AUDIO SETUP", lines, [
     ...DEVICES.map(d => ({ label: d.label + (d.ms ? ` (${signed(d.ms)})` : ""), small: true, selected: d.id === audioSet.device,
       action: () => { audioSet.device = d.id; audioSet.fine = 0; saveAudio(); } })),
     { label: "−10 ms", half: "left", small: true, action: () => { audioSet.fine -= 10; saveAudio(); } },
     { label: "+10 ms", half: "right", small: true, action: () => { audioSet.fine += 10; saveAudio(); } },
+    { label: "CALIBRATE: TAP TO A BEAT", small: true, selected: true, action: () => startCalibration() },
     { label: "DONE", primary: true, action: () => { state = "title"; } },
   ]);
-  const last = buttons[buttons.length - 1];
-  text(`Timing shift: ${signed(offsetMs())}`, W / 2, last.y + 72, 15, 700, BODY, "#7dffb2");
-  text("Rings late vs the beat? Press +. Early? Press −.", W / 2, last.y + 96, 12, 500, BODY, "#a99fc4");
-  text("After a run, the results screen can measure this for you.", W / 2, last.y + 114, 12, 500, BODY, "#a99fc4");
 }
 
 let lastTs = performance.now();
@@ -622,6 +702,7 @@ function frame(ts) {
   g2.fillStyle = "#07040d"; g2.fillRect(0, 0, W, H);
   if (state === "title") drawTitle(ts);
   else if (state === "settings") drawSettings();
+  else if (state === "calibrate") { updateCalibration(); if (cal) drawCalibration(dt); }
   else {
     drawGame(ts, dt);
     if (state === "paused") drawOverlay("PAUSED", [["Tap anywhere to resume", 16, "#c9bfe6"]], []);
@@ -631,5 +712,5 @@ function frame(ts) {
 requestAnimationFrame(frame);
 
 // Hooks for automated tests only.
-window.__bassdrop = { TL, songNow, start, finish, get state() { return state; }, get run() { return run; }, get ctx() { return ctx; }, get buttons() { return buttons; }, get audioSet() { return audioSet; }, offsetMs };
+window.__bassdrop = { TL, songNow, start, finish, get state() { return state; }, get run() { return run; }, get ctx() { return ctx; }, get buttons() { return buttons; }, get audioSet() { return audioSet; }, offsetMs, get cal() { return cal; } };
 </script>

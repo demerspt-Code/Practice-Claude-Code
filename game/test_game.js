@@ -141,7 +141,7 @@ server.listen(0, "127.0.0.1", async () => {
       check(await page.evaluate(() => window.__bassdrop.offsetMs()) === 190, "AirPods preset (+180) plus fine-tune (+10) = +190 ms");
       const fit = await page.evaluate(() => window.__bassdrop.buttons.every(b => b.y + b.h <= innerHeight));
       check(fit, "all setup buttons fit on a phone screen");
-      await tapBtn(5);                                            // DONE
+      await tapBtn(6);                                            // DONE
       await page.reload(); await page.addScriptTag({ content: ROBOT });
       check(await page.evaluate(() => window.__bassdrop.offsetMs()) === 190, "setting is remembered after reopening");
       await tapStart(page);
@@ -162,7 +162,39 @@ server.listen(0, "127.0.0.1", async () => {
       await page.context().close();
     }
 
-    // ---- 6. Perfect robot through the final phase to the end screen ----
+    // ---- 6. Calibration: steady taps 300 ms late (slow Bluetooth) measure +300; scattered taps are rejected ----
+    for (const [name, pattern] of [["steady", "steady"], ["scattered", "scattered"]]) {
+      const { page, errors } = await openGame(browser, port, 1);
+      const tapBtn = async i => { const b = await page.evaluate(i => window.__bassdrop.buttons[i], i);
+        await page.touchscreen.tap(b.x + b.w / 2, b.y + b.h / 2); await page.waitForTimeout(200); };
+      await tapBtn(1); await tapBtn(5);                           // Audio -> Calibrate
+      check(await page.evaluate(() => window.__bassdrop.state === "calibrate"), `${name}: calibration starts`);
+      if (name === "steady") await page.screenshot({ path: path.join(__dirname, "shot_calibrate.png") });
+      await page.evaluate(pattern => {
+        const G = window.__bassdrop, cal = G.cal, cv = document.getElementById("c"); let k = 0;
+        const offs = k => pattern === "steady" ? 0.3 : (k % 2 ? 0.39 : 0.21);   // scattered: ±90 ms around +300
+        const iv = setInterval(() => {
+          if (!G.cal || G.cal.phase === "result") return clearInterval(iv);
+          const t = G.ctx.currentTime - cal.latency - cal.t0;
+          if (k < cal.n && t >= k * cal.beat + offs(k)) { cv.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); k++; }
+        }, 2);
+      }, pattern);
+      await page.waitForFunction(() => window.__bassdrop.cal && window.__bassdrop.cal.phase === "result", null, { timeout: 30000, polling: 200 });
+      const c = await page.evaluate(() => ({ ms: window.__bassdrop.cal.ms, spread: window.__bassdrop.cal.spread, valid: window.__bassdrop.cal.valid, taps: window.__bassdrop.cal.taps }));
+      if (name === "steady") {
+        check(c.valid && Math.abs(c.ms - 300) <= 15, `steady taps measure +${c.ms} ms (expected ~300), spread ±${c.spread} ms, ${c.taps} taps counted`);
+        await page.screenshot({ path: path.join(__dirname, "shot_cal_result.png") });
+        await tapBtn(0);                                          // SAVE
+        const after = await page.evaluate(() => ({ off: window.__bassdrop.offsetMs(), state: window.__bassdrop.state }));
+        check(Math.abs(after.off - c.ms) <= 1 && after.state === "settings", `SAVE sets the timing shift to ${after.off} ms`);
+      } else {
+        check(!c.valid && Math.abs(c.spread - 90) <= 15, `scattered taps: spread ±${c.spread} ms measured correctly (expected ~90) and rejected`);
+      }
+      check(errors.length === 0, `${name}: no page errors ` + errors.join("; "));
+      await page.context().close();
+    }
+
+    // ---- 7. Perfect robot through the final phase to the end screen ----
     {
       const { page, errors } = await openGame(browser, port, 16);
       await tapStart(page);
