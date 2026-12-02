@@ -241,6 +241,20 @@ function scheduleStep(g, t) {
   }
 }
 
+// ---------- Audio device settings ----------
+// Wireless earbuds play sound later than the phone's clock says. We shift rings and judging by this many ms.
+const DEVICES = [
+  { id: "speaker", label: "Phone speaker", ms: 0 },
+  { id: "wired", label: "Wired headphones", ms: 0 },
+  { id: "bt", label: "AirPods / Bluetooth", ms: 180 },
+];
+let audioSet = { device: "speaker", fine: 0 };
+try { audioSet = Object.assign(audioSet, JSON.parse(localStorage.getItem("bassdrop.audio") || "{}")); } catch (e) {}
+const device = () => DEVICES.find(d => d.id === audioSet.device) || DEVICES[0];
+const offsetMs = () => Math.max(-100, Math.min(400, device().ms + audioSet.fine));
+function saveAudio() { try { localStorage.setItem("bassdrop.audio", JSON.stringify(audioSet)); } catch (e) {} }
+const signed = ms => `${ms >= 0 ? "+" : "−"}${Math.abs(ms)} ms`;
+
 // ---------- Game state ----------
 const params = new URLSearchParams(location.search);
 let state = "title", audioBlocked = false, endedAt = 0, best = { score: 0, phase: 0 };
@@ -266,7 +280,7 @@ async function start(fromPhase = 0) {
   const g = makeGraph();
   run = Object.assign(g, {
     fromPhase, startTime: ctx.currentTime + 0.3 - sec0.start,
-    latency: (ctx.outputLatency || 0) + (ctx.baseLatency || 0),
+    latency: (ctx.outputLatency || 0) + (ctx.baseLatency || 0) + offsetMs() / 1000,
     step: sec0.startBar * 16, cursor: TL.notes.findIndex(n => n.t >= sec0.start), notes: TL.notes.map(n => ({ ...n })),
     combo: 0, maxCombo: 0, score: 0, energy: 100, perfect: 0, good: 0, miss: 0, stray: 0, offsets: [],
     kicks: [], impacts: [], particles: [], fb: null, banner: null, sub: null, secIdx: -1, flash: 0, shake: 0,
@@ -339,13 +353,12 @@ const inRect = (x, y, r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y +
 // Menus react on click (after the finger lifts): that is the moment phones allow sound to start.
 cv.addEventListener("click", e => {
   const x = e.clientX, y = e.clientY;
-  if (state === "title") return start(Math.max(0, Math.min(PHASES - 1, (parseInt(params.get("phase"), 10) || 1) - 1)));
   if (state === "paused") { ctx.resume().then(() => { state = "play"; }); return; }
-  if (state === "end") {
-    if (performance.now() - endedAt < 1200) return;
-    for (const bt of buttons) if (inRect(x, y, bt)) return start(bt.phase);
-  }
+  if (state === "end" && performance.now() - endedAt < 1200) return;
+  if (state === "title" || state === "settings" || state === "end")
+    for (const bt of buttons) if (inRect(x, y, bt)) return bt.action();
 });
+const startPhase = () => Math.max(0, Math.min(PHASES - 1, (parseInt(params.get("phase"), 10) || 1) - 1));
 // Gameplay taps react on finger-down, for the most precise timing.
 cv.addEventListener("pointerdown", e => {
   e.preventDefault();
@@ -460,12 +473,15 @@ function drawTitle(ts) {
   text("20-minute rhythm run · 16 phases", cx, safe.t + Math.max(64, H * 0.11) + ts1 * 0.85, 15, 500, BODY, "#c9bfe6");
   text("Tap anywhere when a ring", cx, cy - 10, 15, 700, BODY, "#f4f0ff");
   text("hits the circle", cx, cy + 12, 15, 700, BODY, "#f4f0ff");
-  text(audioBlocked ? "TAP AGAIN TO START SOUND" : "TAP TO START", cx, H * 0.72, audioBlocked ? 17 : 22, 800, DISPLAY, `hsl(150, 100%, ${62 + 14 * pulse}%)`);
-  if (audioBlocked) text("Your phone blocked the sound. Check silent mode, then tap.", cx, H * 0.72 - 34, 13, 500, BODY, "#ff9f5c");
-  if (best.score) text(`Best ${best.score.toLocaleString()} · reached phase ${best.phase}`, cx, H * 0.72 + 34, 14, 500, BODY, "#c9bfe6");
-  const by = H - safe.b - 50;
-  text("Use the phone speaker or wired headphones.", cx, by, 13, 500, BODY, "#a99fc4");
-  text("Bluetooth adds delay. No sound on iPhone? Check silent mode.", cx, by + 20, 12, 500, BODY, "#a99fc4");
+  buttons = [];
+  const by0 = Math.min(H * 0.68, H - safe.b - 190);
+  if (audioBlocked) text("Your phone blocked the sound. Check silent mode, then tap.", cx, by0 - 22, 13, 500, BODY, "#ff9f5c");
+  drawButtons([
+    { label: audioBlocked ? "TAP AGAIN FOR SOUND" : "START", primary: true, action: () => start(startPhase()) },
+    { label: `Audio: ${device().label} · ${signed(offsetMs())}`, small: true, action: () => { state = "settings"; } },
+  ], by0);
+  if (best.score) text(`Best ${best.score.toLocaleString()} · reached phase ${best.phase}`, cx, by0 + 140, 14, 500, BODY, "#c9bfe6");
+  text("No sound on iPhone? Check silent mode.", cx, H - safe.b - 28, 12, 500, BODY, "#a99fc4");
 }
 
 function drawGame(ts, dt) {
@@ -539,15 +555,22 @@ function drawOverlay(title, lines, btns) {
   text(title, cx, y, Math.min(W * 0.085, 40), 800, DISPLAY, "#f4f0ff"); y += 56;
   for (const [str, size, color, weight] of lines) { text(str, cx, y, size, weight || 600, size > 30 ? DISPLAY : BODY, color); y += size * 1.25 + 8; }
   buttons = [];
-  y = Math.max(y + 16, H * 0.68);
-  const ready = performance.now() - endedAt > 1200;
+  drawButtons(btns, btns.length > 3 ? y + 12 : Math.max(y + 16, H * 0.66), state !== "end" || performance.now() - endedAt > 1200);
+}
+// Buttons: { label, action, primary?, selected?, half?: "left"|"right" }. Half buttons share one row.
+function drawButtons(btns, y, ready = true) {
+  const cx = W / 2, full = Math.min(320, W - 48);
   for (const bt of btns) {
-    const w = Math.min(300, W - 48), r = { x: cx - w / 2, y, w, h: 52, phase: bt.phase };
-    g2.fillStyle = bt.primary ? `rgba(125,255,178,${ready ? 0.95 : 0.35})` : `rgba(244,240,255,${ready ? 0.14 : 0.06})`;
-    g2.beginPath(); g2.roundRect ? g2.roundRect(r.x, r.y, r.w, r.h, 26) : g2.rect(r.x, r.y, r.w, r.h); g2.fill();
-    text(bt.label, cx, y + 27, 15, 800, DISPLAY, bt.primary ? "#07040d" : "#f4f0ff");
-    buttons.push(r); y += 64;
+    const w = bt.half ? (full - 12) / 2 : full, x = bt.half === "right" ? cx + 6 : cx - full / 2;
+    const r = { x, y, w, h: 50, action: bt.action };
+    g2.fillStyle = bt.primary ? `rgba(125,255,178,${ready ? 0.95 : 0.35})` : bt.selected ? "rgba(125,200,255,0.28)" : `rgba(244,240,255,${ready ? 0.13 : 0.06})`;
+    g2.beginPath(); g2.roundRect ? g2.roundRect(r.x, r.y, r.w, r.h, 25) : g2.rect(r.x, r.y, r.w, r.h); g2.fill();
+    if (bt.selected) { g2.lineWidth = 2; g2.strokeStyle = "#7cc8ff"; g2.stroke(); }
+    text(bt.label, x + w / 2, y + 26, bt.small ? 13 : 15, bt.small ? 700 : 800, bt.small ? BODY : DISPLAY, bt.primary ? "#07040d" : "#f4f0ff");
+    buttons.push(r);
+    if (bt.half !== "left") y += 62;
   }
+  return y;
 }
 function drawEnd() {
   const n = run.perfect + run.good + run.miss;
@@ -562,9 +585,33 @@ function drawEnd() {
   lines.push([`Perfect ${run.perfect} · Good ${run.good} · Miss ${run.miss}`, 15, "#c9bfe6"]);
   lines.push([`Max combo ${run.maxCombo}`, 15, "#c9bfe6"]);
   if (run.offsets.length > 10) lines.push([timing, 14, "#a99fc4", 500]);
-  const btns = run.cleared ? [{ label: "PLAY AGAIN", phase: 0, primary: true }]
-    : [{ label: `RETRY PHASE ${run.reachedPhase + 1}`, phase: run.reachedPhase, primary: true }, { label: "START OVER", phase: 0 }];
+  if (run.adjusted) lines.push([`Timing adjusted to ${signed(offsetMs())}`, 14, "#7dffb2", 700]);
+  const btns = run.cleared ? [{ label: "PLAY AGAIN", action: () => start(0), primary: true }]
+    : [{ label: `RETRY PHASE ${run.reachedPhase + 1}`, action: () => start(run.reachedPhase), primary: true }, { label: "START OVER", action: () => start(0) }];
+  // Your measured average is real data: offer to shift the timing by exactly that much.
+  const fix = Math.round(avg);
+  if (run.offsets.length >= 20 && Math.abs(fix) >= 15 && !run.adjusted)
+    btns.push({ label: `ADJUST TIMING BY ${signed(fix)}`, small: true, action: () => { audioSet.fine += fix; saveAudio(); run.adjusted = true; } });
   drawOverlay(run.cleared ? "YOU MADE IT" : "ENERGY OUT", lines, btns);
+}
+
+function drawSettings() {
+  const lines = [
+    ["What are you listening with?", 16, "#f4f0ff", 700],
+    ["Wireless earbuds play the sound late. The game", 13, "#c9bfe6", 500],
+    ["shifts rings and judging to match what you hear.", 13, "#c9bfe6", 500],
+  ];
+  drawOverlay("AUDIO SETUP", lines, [
+    ...DEVICES.map(d => ({ label: d.label + (d.ms ? ` (${signed(d.ms)})` : ""), small: true, selected: d.id === audioSet.device,
+      action: () => { audioSet.device = d.id; audioSet.fine = 0; saveAudio(); } })),
+    { label: "−10 ms", half: "left", small: true, action: () => { audioSet.fine -= 10; saveAudio(); } },
+    { label: "+10 ms", half: "right", small: true, action: () => { audioSet.fine += 10; saveAudio(); } },
+    { label: "DONE", primary: true, action: () => { state = "title"; } },
+  ]);
+  const last = buttons[buttons.length - 1];
+  text(`Timing shift: ${signed(offsetMs())}`, W / 2, last.y + 72, 15, 700, BODY, "#7dffb2");
+  text("Rings late vs the beat? Press +. Early? Press −.", W / 2, last.y + 96, 12, 500, BODY, "#a99fc4");
+  text("After a run, the results screen can measure this for you.", W / 2, last.y + 114, 12, 500, BODY, "#a99fc4");
 }
 
 let lastTs = performance.now();
@@ -574,6 +621,7 @@ function frame(ts) {
   update(dt);
   g2.fillStyle = "#07040d"; g2.fillRect(0, 0, W, H);
   if (state === "title") drawTitle(ts);
+  else if (state === "settings") drawSettings();
   else {
     drawGame(ts, dt);
     if (state === "paused") drawOverlay("PAUSED", [["Tap anywhere to resume", 16, "#c9bfe6"]], []);
@@ -583,5 +631,5 @@ function frame(ts) {
 requestAnimationFrame(frame);
 
 // Hooks for automated tests only.
-window.__bassdrop = { TL, songNow, start, finish, get state() { return state; }, get run() { return run; }, get ctx() { return ctx; }, get buttons() { return buttons; } };
+window.__bassdrop = { TL, songNow, start, finish, get state() { return state; }, get run() { return run; }, get ctx() { return ctx; }, get buttons() { return buttons; }, get audioSet() { return audioSet; }, offsetMs };
 </script>
